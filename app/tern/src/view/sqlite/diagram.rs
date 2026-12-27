@@ -271,8 +271,7 @@ pub(super) fn mount(ui: &mut Document, parent: NodeId, id: u64) -> DiagramView {
 	let props = DiagramProps::default();
 	let root = ui.mount_component::<DiagramPane>(parent, props);
 	let state = ui.component_state::<DiagramPane>(root);
-	let (canvas, world) =
-		state.map_or((NodeId::default(), NodeId::default()), |s| (s.canvas, s.world));
+	let (canvas, world) = state.map_or_else(Default::default, |s| (s.canvas, s.world));
 
 	ui.on_action(root, move |doc, act: &DiagramAct| {
 		let act = act.clone();
@@ -350,7 +349,7 @@ fn wire_canvas(ui: &mut Document, canvas: NodeId, id: u64) {
 		}
 		let Some(key) = ev.key else { return };
 		let code = match key {
-			Key::Char('+') | Key::Char('=') => 0u8,
+			Key::Char('+' | '=') => 0u8,
 			Key::Char('-') => 1,
 			Key::Char('0') => 2,
 			Key::Left => 3,
@@ -774,13 +773,11 @@ fn canvas_up(app: &mut Tern, id: u64) {
 	let Some(drag) = view.drag.take() else { return };
 
 	// A press on a table that never became a drag opens the table.
-	if let DragKind::Table(index) = drag.kind {
-		if !drag.moved {
-			if let Some(object_id) = view.object_ids.get(index) {
-				let object_id = object_id.clone();
-				super::open_diagram_table(app, id, &object_id);
-			}
-		}
+	if let DragKind::Table(index) = drag.kind
+		&& !drag.moved
+		&& let Some(object_id) = view.object_ids.get(index).cloned()
+	{
+		super::open_diagram_table(app, id, &object_id);
 	}
 }
 

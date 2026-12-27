@@ -173,7 +173,7 @@ impl Diagram {
 				adj[link.to].push(link.from);
 			}
 		}
-		for a in adj.iter_mut() {
+		for a in &mut adj {
 			a.sort_unstable();
 			a.dedup();
 		}
@@ -240,12 +240,7 @@ impl Diagram {
 /// and the primary key have the same arity, otherwise `None` for every column
 /// (a table-level link).
 fn resolve_target_columns(target: &SchemaTable, fk: &ForeignKey) -> Vec<Option<usize>> {
-	if !fk.target_columns.is_empty() {
-		fk.target_columns
-			.iter()
-			.map(|name| target.field_index(name))
-			.collect()
-	} else {
+	if fk.target_columns.is_empty() {
 		let pk = target.primary_key_columns();
 		if !pk.is_empty() && pk.len() == fk.columns.len() {
 			pk.iter()
@@ -260,6 +255,11 @@ fn resolve_target_columns(target: &SchemaTable, fk: &ForeignKey) -> Vec<Option<u
 		} else {
 			vec![None; fk.columns.len()]
 		}
+	} else {
+		fk.target_columns
+			.iter()
+			.map(|name| target.field_index(name))
+			.collect()
 	}
 }
 
