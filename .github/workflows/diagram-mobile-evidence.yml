@@ -19,7 +19,7 @@ jobs:
       CARGO_BUILD_JOBS: '2'
       CARGO_PROFILE_DEV_DEBUG: '0'
       BASE_SHA: 8c9b71f27359832d0ac964e3e2cd5babf68604c4
-      HEAD_SHA: 53172029e0af8dde46e7cbb6910b3af5ca6e5c43
+      HEAD_SHA: 7a849df092ab8948712e496eef4adf2ee5bef1b6
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -39,6 +39,7 @@ jobs:
         if: matrix.platform == 'android'
         run: |
           sudo chmod a+rw /dev/kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
           sdkmanager 'platform-tools' 'emulator' 'platforms;android-36' 'build-tools;35.0.0' 'ndk;27.1.12297006' 'system-images;android-35;google_apis;x86_64'
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.1.12297006" >> "$GITHUB_ENV"
           echo no | avdmanager create avd --force --name tern-diagram --package 'system-images;android-35;google_apis;x86_64'
