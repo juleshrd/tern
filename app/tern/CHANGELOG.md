@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **SQLite Diagram**: Explore tables and their foreign-key relationships on a zoomable canvas, then open a table to browse its data
+
 ### Fixed
 
 - Scrolling a long pane off and back to the bottom, or loading a surface stylesheet, could stutter for a frame
