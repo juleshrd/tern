@@ -1,0 +1,58 @@
+name: Diagram mobile evidence
+on:
+  push:
+    branches: [jules/sqlite-schema-mobile]
+permissions:
+  contents: read
+jobs:
+  capture:
+    name: ${{ matrix.platform }} ${{ matrix.variant }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [apple, android]
+        variant: [before, after]
+    runs-on: ${{ matrix.platform == 'apple' && 'macos-26' || 'ubuntu-24.04' }}
+    timeout-minutes: 100
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      BASE_SHA: 8c9b71f27359832d0ac964e3e2cd5babf68604c4
+      HEAD_SHA: 53172029e0af8dde46e7cbb6910b3af5ca6e5c43
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check out the exact revision
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          cp .github/diagram-evidence/control.py "$RUNNER_TEMP/diagram-control.py"
+          cp .github/diagram-evidence/mobile.sh "$RUNNER_TEMP/diagram-mobile.sh"
+          ref="$BASE_SHA"
+          if [[ "$VARIANT" == after ]]; then ref="$HEAD_SHA"; fi
+          git fetch --depth=1 origin "$ref"
+          git checkout --detach "$ref"
+          rustup toolchain install --profile minimal
+      - name: Prepare Android emulator
+        if: matrix.platform == 'android'
+        run: |
+          sudo chmod a+rw /dev/kvm
+          sdkmanager 'platform-tools' 'emulator' 'platforms;android-36' 'build-tools;35.0.0' 'ndk;27.1.12297006' 'system-images;android-35;google_apis;x86_64'
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.1.12297006" >> "$GITHUB_ENV"
+          echo no | avdmanager create avd --force --name tern-diagram --package 'system-images;android-35;google_apis;x86_64'
+          nohup "$ANDROID_HOME/emulator/emulator" -avd tern-diagram -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          adb wait-for-device
+          timeout 180 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done'
+          adb shell input keyevent 82
+      - name: Capture the SQLite feature using native controls
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          VARIANT: ${{ matrix.variant }}
+        run: bash "$RUNNER_TEMP/diagram-mobile.sh" "$PLATFORM" "$VARIANT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: diagram-${{ matrix.platform }}-${{ matrix.variant }}
+          path: ${{ runner.temp }}/diagram-evidence/*.png
+          if-no-files-found: error
