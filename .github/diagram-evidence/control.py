@@ -16,9 +16,13 @@ with connection:
     connection.settimeout(45)
     with connection.makefile('rwb') as stream:
         for command in sys.argv[2:]:
+            optional = command.startswith('?')
+            command = command.lstrip('?')
             stream.write((command + '\n').encode())
             stream.flush()
             reply = json.loads(stream.readline())
-            if not reply['ok']:
+            if not reply['ok'] and optional:
+                print(command, reply, file=sys.stderr)
+            elif not reply['ok']:
                 raise SystemExit(f'{command}: {reply}')
         print(json.dumps(reply))

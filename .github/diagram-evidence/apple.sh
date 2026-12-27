@@ -13,13 +13,15 @@ for platform in iPhone iPad; do
   xcrun simctl ui "$udid" appearance light
   xcrun simctl uninstall "$udid" so.stencil.tern 2>/dev/null || true
   xcrun simctl install "$udid" target/ios/sim/Tern.app
-  xcrun simctl launch "$udid" so.stencil.tern --control 7878
+  data=$(xcrun simctl get_app_container "$udid" so.stencil.tern data)
+  xcrun simctl launch "$udid" so.stencil.tern --control 7878 --out "$data/Documents/shots"
   sleep 15
-  commands=('remote loopback demo@devbox' 'remote wait' 'sqlite memory' "$sql" "sqlite area $area")
+  commands=('?remote loopback demo@devbox' '?remote wait' 'sqlite memory' "$sql" "sqlite area $area")
   [[ $platform == iPad ]] && commands+=(zoom)
   python3 "$RUNNER_TEMP/diagram-control.py" 7878 "${commands[@]}" || failed=1
   sleep 10
-  xcrun simctl io "$udid" screenshot "$out/$platform-$variant.png" || failed=1
+  xcrun simctl io "$udid" screenshot "$out/$platform-$variant-screen.png" || true
+  if path=$(python3 "$RUNNER_TEMP/diagram-control.py" 7878 "shot $platform-$variant" | jq -er .png); then cp "$path" "$out/$platform-$variant.png"; else failed=1; fi
   if ((failed)); then xcrun simctl spawn "$udid" log show --last 3m --predicate 'process == "tern"' | tail -40 || true; fi
   xcrun simctl shutdown "$udid" || true
 done
