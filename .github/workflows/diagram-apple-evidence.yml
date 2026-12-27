@@ -25,7 +25,7 @@ jobs:
       - name: Pick the newest Xcode 26
         run: |
           cp .github/diagram-evidence/control.py "$RUNNER_TEMP/diagram-control.py"
-          cp .github/diagram-evidence/mobile.sh "$RUNNER_TEMP/diagram-mobile.sh"
+          cp .github/diagram-evidence/apple.sh "$RUNNER_TEMP/diagram-apple.sh"
           xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
           echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
           DEVELOPER_DIR=$xcode/Contents/Developer xcrun simctl list devices available
@@ -33,14 +33,17 @@ jobs:
         run: |
           git fetch --depth=1 origin "$HEAD_SHA" && git checkout --detach "$HEAD_SHA"
           rustup toolchain install --profile minimal
-          bash "$RUNNER_TEMP/diagram-mobile.sh" apple after
+          bash "$RUNNER_TEMP/diagram-apple.sh" after
       - name: Capture main
+        if: always()
         run: |
           git fetch --depth=1 origin "$BASE_SHA" && git checkout --detach "$BASE_SHA"
-          bash "$RUNNER_TEMP/diagram-mobile.sh" apple before
+          bash "$RUNNER_TEMP/diagram-apple.sh" before
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: diagram-apple-${{ matrix.os }}
-          path: ${{ runner.temp }}/diagram-evidence/*.png
+          path: |
+            ${{ runner.temp }}/diagram-evidence/*.png
+            ${{ runner.temp }}/Tern-*.app.tgz
           if-no-files-found: error
