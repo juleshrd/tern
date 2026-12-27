@@ -6,44 +6,45 @@ permissions:
   contents: read
 jobs:
   capture:
-    name: apple ${{ matrix.os }}
+    name: apple ${{ matrix.variant }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-15]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 240
+        include:
+          - { variant: before, sha: b95936d4132c6ff8bd33cd3e0d81c36a9e714685 }
+          - { variant: after, sha: 075f649f1ca6360e3c6782314f93a70f7b8c824a }
+    runs-on: xcode-27
+    timeout-minutes: 180
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
-      BASE_SHA: 8c9b71f27359832d0ac964e3e2cd5babf68604c4
-      HEAD_SHA: 5a251323e19f28972bf8f7e637b9aabcae948e81
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Pick the newest Xcode 26
+      - name: Pick Xcode 27 and list the simulators
         run: |
           cp .github/diagram-evidence/control.py "$RUNNER_TEMP/diagram-control.py"
           cp .github/diagram-evidence/apple.sh "$RUNNER_TEMP/diagram-apple.sh"
-          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          xcode=$(ls -d /Applications/Xcode_27*.app | grep -E '/Xcode_27(\.[0-9]+)*\.app$' | sort -V | tail -1)
+          test -n "$xcode"
           echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
-          DEVELOPER_DIR=$xcode/Contents/Developer xcrun simctl list devices available
-      - name: Capture this branch
+          export DEVELOPER_DIR=$xcode/Contents/Developer
+          xcodebuild -version
+          xcrun simctl list devices available | tee /dev/stderr | grep -q iPhone
+      - name: Build and capture
         run: |
-          git fetch --depth=1 origin "$HEAD_SHA" && git checkout --detach "$HEAD_SHA"
+          git fetch --depth=1 origin "$SHA" && git checkout --detach "$SHA"
+          command -v rustup || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; export PATH="$HOME/.cargo/bin:$PATH"; }
           rustup toolchain install --profile minimal
-          bash "$RUNNER_TEMP/diagram-apple.sh" after
-      - name: Capture main
-        if: always()
-        run: |
-          git fetch --depth=1 origin "$BASE_SHA" && git checkout --detach "$BASE_SHA"
-          bash "$RUNNER_TEMP/diagram-apple.sh" before
+          bash "$RUNNER_TEMP/diagram-apple.sh" "$VARIANT"
+        env:
+          SHA: ${{ matrix.sha }}
+          VARIANT: ${{ matrix.variant }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: diagram-apple-${{ matrix.os }}
+          name: diagram-apple-${{ matrix.variant }}
           path: |
             ${{ runner.temp }}/diagram-evidence/*.png
             ${{ runner.temp }}/Tern-*.app.tgz
-          if-no-files-found: error
