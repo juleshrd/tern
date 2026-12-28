@@ -91,7 +91,7 @@ pub enum Area {
 impl Area {
 	/// Every area, in the switch's order.
 	pub const ALL: [Self; 5] =
-		[Self::Structure, Self::Diagram, Self::Browse, Self::Execute, Self::Pragmas];
+		[Self::Structure, Self::Browse, Self::Execute, Self::Pragmas, Self::Diagram];
 	/// The main tabs understood by DB Browser for SQLite project files.
 	pub const DB4S: [Self; 4] = [Self::Structure, Self::Browse, Self::Execute, Self::Pragmas];
 

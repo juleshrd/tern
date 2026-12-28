@@ -3,16 +3,17 @@
 //!
 //! Every table is a card listing its columns with their types and PK/FK
 //! marks; edges run from a foreign-key column row to the referenced
-//! primary-key row. The canvas pans by dragging the background, zooms with
-//! the wheel or the toolbar buttons (anchored under the pointer), and fits
+//! primary-key row. The canvas pans by scrolling or dragging the background,
+//! zooms with a pinch, ⌘/Ctrl and the wheel, or the toolbar buttons, and fits
 //! the whole graph with one action. Table cards drag to reposition; a click
 //! on a card opens its data. Arrange returns every table to the grid.
+//! Keyboard focus on a card out of sight brings it into view.
 //!
 //! ```text
 //! .sq-area.sq-diagram
 //!   .sq-dg-bar     [fit] [−] [+] │ [arrange]
 //!   .sq-dg-canvas  the pan/zoom viewport (tabindex; keys: + − 0, arrows pan)
-//!     .sq-dg-world transform: translate(pan) scale(zoom)
+//!     .sq-dg-world from the canvas's center: translate(pan) scale(zoom)
 //!       <svg class="sq-dg-edges">  one <path> per foreign key
 //!       .sq-dg-table  absolutely positioned cards
 //!         .sq-dg-t-head   table name
@@ -21,14 +22,22 @@
 //! ```
 //!
 //! The model ([`model`]) extracts tables, columns and links from the
-//! schema and provides the initial table layout.
+//! schema and provides the initial table layout. The camera is a
+//! [`plane::Cam`]; the view writes it, the cards' positions and the edges
+//! straight to their nodes, so a drag never renders the pane.
 
 mod model;
 
 use stencil_db::sqlite::{ObjectId, schema::Schema};
+use stencil_hash::HashMap;
 use stencil_i18n::tr;
+use stencil_kit::motion::plane::{self, Cam, Flight, Plan, Viewport, WorldBox};
 use stencil_math::Vec2;
-use stencil_ui::{Document, EventKind, Key, NodeId, PointerButton, RetainedComponent, Tag, ui};
+use stencil_ui::{
+	Document, EventKind, Key, Modifiers, NodeId, PointerButton, RetainedComponent, Tag,
+	css::{Property, Transform},
+	ui,
+};
 use tern_icons::Icon;
 
 use self::model::{Diagram, HEADER_HEIGHT, ROW_HEIGHT, TABLE_WIDTH};
@@ -39,14 +48,22 @@ use crate::view::Tern;
 const MIN_ZOOM: f32 = 0.05;
 /// The largest zoom (250%).
 const MAX_ZOOM: f32 = 2.5;
+/// The largest zoom fitting picks, so a few tables don't fill the view.
+const FIT_ZOOM: f32 = 1.25;
+/// One step of the zoom buttons and keys.
+const ZOOM_STEP: f32 = 1.25;
+/// The camera's flight to a fit, a zoom step or a focused card, ms.
+const FLY_MS: f64 = 260.0;
 /// Pointer travel (px) before a press becomes a drag.
 const DRAG_THRESHOLD: f32 = 4.0;
 /// Padding around the content when fitting, in viewport px.
 const FIT_MARGIN: f32 = 48.0;
+/// Room kept around a card brought into view, in viewport px.
+const REVEAL_MARGIN: f32 = 24.0;
 /// One arrow-key pan step, in viewport px.
 const PAN_STEP: f32 = 60.0;
 
-/// An action from the toolbar buttons.
+/// An action from the toolbar buttons and the canvas's keys.
 #[derive(Clone, Debug)]
 enum DiagramAct {
 	/// Fit the whole graph in the viewport.
@@ -57,6 +74,9 @@ enum DiagramAct {
 	ZoomOut,
 	/// Return every table to the grid layout and fit.
 	Arrange,
+	/// Move the camera by this many viewport px.
+	Pan(Vec2),
+	/// Show a table's data.
 	Open(ObjectId),
 }
 
@@ -72,19 +92,15 @@ enum DragKind {
 /// A drag in progress.
 #[derive(Clone, Copy, Debug)]
 struct Drag {
-	kind:    DragKind,
-	start_x: f32,
-	start_y: f32,
-	/// The pan offset when the drag started.
-	pan_x:   f32,
-	pan_y:   f32,
-	/// The zoom factor when the drag started.
-	zoom:    f32,
+	kind:  DragKind,
+	/// Where the pointer went down, canvas-local.
+	start: Vec2,
+	/// The camera when the drag started.
+	cam:   Cam,
 	/// The table's position when the drag started.
-	table_x: f32,
-	table_y: f32,
+	table: (f32, f32),
 	/// Whether the pointer has moved past the threshold.
-	moved:   bool,
+	moved: bool,
 }
 
 /// One column row's render props.
@@ -101,8 +117,6 @@ struct ColumnProps {
 struct TableProps {
 	id:      ObjectId,
 	name:    String,
-	x:       f32,
-	y:       f32,
 	height:  f32,
 	columns: Vec<ColumnProps>,
 }
@@ -111,7 +125,6 @@ struct TableProps {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct DiagramProps {
 	tables: Vec<TableProps>,
-	edges:  String,
 	empty:  bool,
 }
 
@@ -177,12 +190,10 @@ impl RetainedComponent for DiagramPane {
 					aria-label={tr!("sqlite.diagram.title")}>
 					<div ref={&mut world} class="sq-dg-world">
 						<svg class="sq-dg-edges" aria-hidden="true">
-							<path class="sq-dg-edge" d={p.edges.as_str()}/>
+							<path class="sq-dg-edge"/>
 						</svg>
 						for table in p.tables, key = table.id.clone() {
 							<div class="sq-dg-table"
-								style:--tx={table.x}
-								style:--ty={table.y}
 								style:--tw={TABLE_WIDTH}
 								style:--hh={HEADER_HEIGHT}
 								style:--rh={ROW_HEIGHT}
@@ -239,19 +250,16 @@ pub(super) struct DiagramView {
 	id:              u64,
 	/// The canvas node, for measuring the viewport and wiring events.
 	canvas:          NodeId,
-	/// The world node, for setting the transform.
+	/// The world node, which carries the camera's transform.
 	world:           NodeId,
-	/// The pan offset in viewport px.
-	pan_x:           f32,
-	pan_y:           f32,
-	/// The zoom factor.
-	zoom:            f32,
+	/// The table cards, in [`Diagram::tables`] order.
+	cards:           Vec<NodeId>,
+	/// The camera.
+	cam:             Cam,
+	/// The camera's flight under way.
+	flight:          Option<Flight>,
 	/// The table positions in world coordinates.
 	positions:       Vec<(f32, f32)>,
-	/// Each table's height in world coordinates.
-	heights:         Vec<f32>,
-	/// Each table's object id, for opening on click.
-	object_ids:      Vec<ObjectId>,
 	/// Whether the positions came from the user dragging (vs the grid).
 	custom:          bool,
 	/// The drag in progress.
@@ -259,17 +267,14 @@ pub(super) struct DiagramView {
 	/// The schema sequence this view was last synced with.
 	schema_seq:      Option<u64>,
 	/// The graph built from that schema.
-	diagram:         Option<Diagram>,
+	diagram:         Diagram,
 	/// Whether the camera has been fitted at least once.
 	fitted:          bool,
-	/// The last props patched into the component.
-	props:           DiagramProps,
 }
 
 /// Mounts block `id`'s diagram into `parent`.
 pub(super) fn mount(ui: &mut Document, parent: NodeId, id: u64) -> DiagramView {
-	let props = DiagramProps::default();
-	let root = ui.mount_component::<DiagramPane>(parent, props);
+	let root = ui.mount_component::<DiagramPane>(parent, DiagramProps::default());
 	let state = ui.component_state::<DiagramPane>(root);
 	let (canvas, world) = state.map_or_else(Default::default, |s| (s.canvas, s.world));
 
@@ -288,82 +293,97 @@ pub(super) fn mount(ui: &mut Document, parent: NodeId, id: u64) -> DiagramView {
 		id,
 		canvas,
 		world,
-		pan_x: 0.0,
-		pan_y: 0.0,
-		zoom: 1.0,
+		cards: Vec::new(),
+		cam: Cam { x: 0.0, y: 0.0, k: 1.0 },
+		flight: None,
 		positions: Vec::new(),
-		heights: Vec::new(),
-		object_ids: Vec::new(),
 		custom: false,
 		drag: None,
 		schema_seq: None,
-		diagram: None,
+		diagram: Diagram::default(),
 		fitted: false,
-		props: DiagramProps::default(),
 	}
 }
 
-/// Wires the canvas pointer, wheel and key events.
+/// Wires the canvas pointer, wheel, key and focus events.
 fn wire_canvas(ui: &mut Document, canvas: NodeId, id: u64) {
 	ui.on(canvas, EventKind::PointerDown, move |doc, ev| {
 		if ev.button != PointerButton::Primary || !ev.pointer.primary {
 			return;
 		}
-		let (x, y) = (ev.x, ev.y);
+		let (at, card) = (Vec2::new(ev.x, ev.y), card_of(doc, ev.target));
 		doc.focus(canvas);
 		doc.set_pointer_capture(canvas);
 		ev.prevent();
-		crate::view::defer(doc, move |app| canvas_down(app, id, x, y));
+		on_view(doc, id, move |view, ui| view.press(ui, at, card));
 	});
 	ui.on(canvas, EventKind::PointerMove, move |doc, ev| {
-		if !ev.pointer.primary {
-			return;
+		if ev.pointer.primary {
+			let at = Vec2::new(ev.x, ev.y);
+			on_view(doc, id, move |view, ui| view.drag_to(ui, at));
 		}
-		let (x, y) = (ev.x, ev.y);
-		crate::view::defer(doc, move |app| canvas_move(app, id, x, y));
 	});
 	ui.on(canvas, EventKind::PointerUp, move |doc, ev| {
 		if ev.pointer.primary {
-			crate::view::defer(doc, move |app| canvas_up(app, id));
+			crate::view::defer(doc, move |app| release(app, id));
 		}
 	});
 	ui.on(canvas, EventKind::PointerCancel, move |doc, _| {
-		crate::view::defer(doc, move |app| canvas_cancel(app, id));
+		on_view(doc, id, |view, _| view.drag = None);
 	});
 	ui.on(canvas, EventKind::Wheel, move |doc, ev| {
-		let (x, y, delta) = (ev.x, ev.y, ev.delta);
+		let (at, delta, precise, mods) = (Vec2::new(ev.x, ev.y), ev.delta, ev.precise, ev.mods);
 		ev.prevent();
-		crate::view::defer(doc, move |app| canvas_wheel(app, id, x, y, delta));
+		on_view(doc, id, move |view, ui| view.wheel(ui, at, delta, precise, mods));
 	});
 	ui.on(canvas, EventKind::Magnify, move |doc, ev| {
-		let (x, y, scale) = (ev.x, ev.y, ev.scale);
+		let (at, scale) = (Vec2::new(ev.x, ev.y), ev.scale);
 		ev.prevent();
-		crate::view::defer(doc, move |app| {
-			canvas_cancel(app, id);
-			zoom_at_pointer(app, id, x, y, scale);
+		on_view(doc, id, move |view, ui| {
+			view.drag = None;
+			view.zoom_at(ui, at, scale);
 		});
 	});
 	ui.on(canvas, EventKind::KeyDown, move |doc, ev| {
 		if ev.mods.primary || ev.mods.secondary || ev.mods.alt {
 			return;
 		}
-		let Some(key) = ev.key else { return };
-		let code = match key {
-			Key::Char('+' | '=') => 0u8,
-			Key::Char('-') => 1,
-			Key::Char('0') => 2,
-			Key::Left => 3,
-			Key::Right => 4,
-			Key::Up => 5,
-			Key::Down => 6,
+		let act = match ev.key {
+			Some(Key::Char('+' | '=')) => DiagramAct::ZoomIn,
+			Some(Key::Char('-')) => DiagramAct::ZoomOut,
+			Some(Key::Char('0')) => DiagramAct::Fit,
+			Some(Key::Left) => DiagramAct::Pan(Vec2::new(-PAN_STEP, 0.0)),
+			Some(Key::Right) => DiagramAct::Pan(Vec2::new(PAN_STEP, 0.0)),
+			Some(Key::Up) => DiagramAct::Pan(Vec2::new(0.0, -PAN_STEP)),
+			Some(Key::Down) => DiagramAct::Pan(Vec2::new(0.0, PAN_STEP)),
 			_ => return,
 		};
 		ev.prevent();
-		crate::view::defer(doc, move |app| canvas_key(app, id, code));
+		doc.emit(canvas, act);
+	});
+	ui.on(canvas, EventKind::FocusIn, move |doc, ev| {
+		if let Some(card) = card_of(doc, ev.target) {
+			on_view(doc, id, move |view, ui| view.reveal(ui, card));
+		}
 	});
 }
 
-/// Brings the diagram up to date with the view's schema.
+/// The table card `node` is in, if any.
+fn card_of(doc: &Document, node: NodeId) -> Option<NodeId> {
+	doc.closest(node, ".sq-dg-table")
+}
+
+/// Runs `f` on block `id`'s diagram once the event is handled.
+fn on_view(doc: &mut Document, id: u64, f: impl FnOnce(&mut DiagramView, &mut Document) + 'static) {
+	crate::view::defer(doc, move |app| {
+		if let Some(sqlite) = app.stage.registered_mut::<SqliteView>(id) {
+			f(&mut sqlite.diagram, &mut app.ui);
+		}
+	});
+}
+
+/// Brings the diagram up to date with the view's schema. Tables the user
+/// placed stay where they are.
 pub(super) fn sync(ui: &mut Document, view: &mut DiagramView, schema: &Schema, schema_seq: u64) {
 	if view.schema_seq == Some(schema_seq) {
 		return;
@@ -371,75 +391,67 @@ pub(super) fn sync(ui: &mut Document, view: &mut DiagramView, schema: &Schema, s
 	view.schema_seq = Some(schema_seq);
 
 	let diagram = Diagram::from_schema(schema);
-	let empty = diagram.tables.is_empty();
-
-	let layout = diagram.layout();
-	if !view.custom
-		|| !view
-			.object_ids
+	view.positions = if view.custom {
+		let placed: HashMap<&ObjectId, (f32, f32)> = view
+			.diagram
+			.tables
 			.iter()
-			.eq(diagram.tables.iter().map(|t| &t.id))
-	{
-		view.positions = layout;
-		view.custom = false;
-	}
-
-	view.heights = diagram
-		.tables
-		.iter()
-		.map(|table| HEADER_HEIGHT + table.columns.len() as f32 * ROW_HEIGHT)
-		.collect();
-	view.object_ids = diagram.tables.iter().map(|t| t.id.clone()).collect();
+			.map(|t| &t.id)
+			.zip(view.positions.iter().copied())
+			.collect();
+		diagram.layout_around(&placed)
+	} else {
+		diagram.layout()
+	};
+	// A drag holds its table by index, which the new schema may move.
+	view.drag = None;
 
 	let tables: Vec<TableProps> = diagram
 		.tables
 		.iter()
-		.enumerate()
-		.map(|(i, table)| {
-			let (x, y) = view.positions.get(i).copied().unwrap_or((0.0, 0.0));
-			TableProps {
-				id: table.id.clone(),
-				name: if table.id.schema == "main" {
-					table.id.name.clone()
-				} else {
-					table.id.to_string()
-				},
-				x,
-				y,
-				height: view.heights.get(i).copied().unwrap_or(HEADER_HEIGHT),
-				columns: table
-					.columns
-					.iter()
-					.map(|c| ColumnProps {
-						name:    c.name.clone(),
-						ty:      c.ty.clone(),
-						primary: c.primary,
-						foreign: c.foreign,
-					})
-					.collect(),
-			}
+		.map(|table| TableProps {
+			id:      table.id.clone(),
+			name:    if table.id.schema == "main" {
+				table.id.name.clone()
+			} else {
+				table.id.to_string()
+			},
+			height:  table.height(),
+			columns: table
+				.columns
+				.iter()
+				.map(|c| ColumnProps {
+					name:    c.name.clone(),
+					ty:      c.ty.clone(),
+					primary: c.primary,
+					foreign: c.foreign,
+				})
+				.collect(),
 		})
 		.collect();
+	view.diagram = diagram;
 
-	let edges = build_edges(&diagram, &view.positions);
-	view.diagram = Some(diagram);
-
-	view.props = DiagramProps { tables, edges, empty };
-	ui.patch_component::<DiagramPane>(view.root, view.props.clone());
-
+	let empty = tables.is_empty();
+	ui.patch_component::<DiagramPane>(view.root, DiagramProps { tables, empty });
 	if let Some(state) = ui.component_state::<DiagramPane>(view.root) {
 		view.canvas = state.canvas;
 		view.world = state.world;
 	}
-
-	apply_camera(ui, view);
+	view.cards = ui
+		.query_all_in(view.world, ".sq-dg-table")
+		.unwrap_or_default();
+	view.write_tables(ui);
+	view.write_camera(ui);
 
 	if !view.fitted && !empty && view.canvas != NodeId::default() {
 		view.fitted = true;
-		let canvas = view.canvas;
 		let id = view.id;
-		ui.after_layout(canvas, move |doc| {
-			crate::view::defer(doc, move |app| fit(app, id));
+		ui.after_layout(view.canvas, move |doc| {
+			on_view(doc, id, |view, ui| {
+				if let Some(to) = view.framing(ui) {
+					view.steer(ui, to);
+				}
+			});
 		});
 	}
 }
@@ -491,339 +503,270 @@ fn build_edges(diagram: &Diagram, positions: &[(f32, f32)]) -> String {
 	edges
 }
 
-/// Applies the camera transform to the world node.
-fn apply_camera(ui: &mut Document, view: &DiagramView) {
-	if view.world == NodeId::default() {
-		return;
+impl DiagramView {
+	/// The canvas's size in its own px, once it is laid out.
+	fn viewport(&self, ui: &mut Document) -> Option<Viewport> {
+		if self.canvas == NodeId::default() {
+			return None;
+		}
+		let rect = ui.rect(self.canvas).raw();
+		let zoom = ui.zoom_of(self.canvas);
+		let v = Viewport { ox: 0.0, oy: 0.0, w: zoom.local(rect.w), h: zoom.local(rect.h) };
+		(v.w > 0.0 && v.h > 0.0).then_some(v)
 	}
-	ui.set_style(
-		view.world,
-		format!(
-			"transform:translate({}px,{}px) scale({});transform-origin:0 0;",
-			view.pan_x, view.pan_y, view.zoom
-		),
-	);
-}
 
-/// Canvas-local coordinates of a viewport point, if the canvas is mounted.
-/// Takes the canvas node rather than the view so callers can hold a mutable
-/// borrow of the view across the call.
-fn canvas_local(ui: &mut Document, canvas: NodeId, x: f32, y: f32) -> Option<Vec2> {
-	if canvas == NodeId::default() {
-		return None;
+	/// The canvas-local point under viewport point `at`.
+	fn local(&self, ui: &mut Document, at: Vec2) -> Vec2 {
+		let rect = ui.rect(self.canvas).raw();
+		let zoom = ui.zoom_of(self.canvas);
+		(at - rect.origin()).map(|v| zoom.local(v))
 	}
-	let rect = ui.rect(canvas).raw();
-	let z = ui.zoom_of(canvas);
-	Some((Vec2::new(x, y) - rect.origin()).map(|v| z.local(v)))
-}
 
-/// Re-patches the component with the current positions.
-fn repatch(app: &mut Tern, id: u64) {
-	// Clone what we need before taking the mutable borrow.
-	let Some(sqlite) = app.stage.registered::<SqliteView>(id) else {
-		return;
-	};
-	let Some(diagram) = &sqlite.diagram.diagram else {
-		return;
-	};
-	let root = sqlite.diagram.root;
-	let mut props = sqlite.diagram.props.clone();
-	let positions = sqlite.diagram.positions.clone();
+	/// Table `index`'s box in the world.
+	fn table_box(&self, index: usize) -> Option<WorldBox> {
+		let (&(x, y), table) = self
+			.positions
+			.get(index)
+			.zip(self.diagram.tables.get(index))?;
+		Some(WorldBox { x, y, w: TABLE_WIDTH, h: table.height() })
+	}
 
-	for (i, table) in props.tables.iter_mut().enumerate() {
-		if let Some(&(x, y)) = positions.get(i) {
-			table.x = x;
-			table.y = y;
+	/// The camera showing every table. [`plane::fit_box`] stops at a zoom
+	/// too close for a large schema.
+	fn framing(&self, ui: &mut Document) -> Option<Cam> {
+		let v = self.viewport(ui)?;
+		let boxes: Vec<WorldBox> = (0..self.positions.len())
+			.filter_map(|i| self.table_box(i))
+			.collect();
+		if boxes.is_empty() {
+			return None;
+		}
+		let all = plane::union_box(&boxes);
+		let pad = FIT_MARGIN.min(v.w.min(v.h) / 8.0) * 2.0;
+		let k = ((v.w - pad) / all.w)
+			.min((v.h - pad) / all.h)
+			.clamp(MIN_ZOOM, FIT_ZOOM);
+		Some(Cam { x: all.x + all.w / 2.0, y: all.y + all.h / 2.0, k })
+	}
+
+	/// Where the camera is heading: a flight's end, else where it is.
+	fn heading(&self) -> Cam {
+		self.flight.map_or(self.cam, |f| f.to)
+	}
+
+	/// Flies the camera to `to`; at once under reduced motion.
+	fn fly(&mut self, ui: &mut Document, to: Cam) {
+		let Some(v) = self.viewport(ui) else {
+			return;
+		};
+		let ms = if ui.reduced_motion { 0.0 } else { FLY_MS };
+		match plane::plan(&v, self.cam, to, ms, ui.now) {
+			Plan::Jump => self.steer(ui, to),
+			Plan::Fly(flight) => self.flight = Some(flight),
 		}
 	}
-	props.edges = build_edges(diagram, &positions);
 
-	app.ui.patch_component::<DiagramPane>(root, props.clone());
-
-	let Some(sqlite) = app.stage.registered_mut::<SqliteView>(id) else {
-		return;
-	};
-	let view = &mut sqlite.diagram;
-	view.props = props;
-	if let Some(state) = app.ui.component_state::<DiagramPane>(root) {
-		view.canvas = state.canvas;
-		view.world = state.world;
+	/// Moves the camera at once, as the user's hand does; no flight goes on.
+	fn steer(&mut self, ui: &mut Document, to: Cam) {
+		self.flight = None;
+		self.cam = to;
+		self.write_camera(ui);
 	}
-	apply_camera(&mut app.ui, view);
+
+	/// Steps the camera's flight to app time `now`; whether it still flies.
+	fn step(&mut self, ui: &mut Document, now: f64) -> bool {
+		let Some(flight) = self.flight else {
+			return false;
+		};
+		let p = flight.progress(now);
+		if p < 1.0 {
+			self.cam = flight.at(p);
+			self.write_camera(ui);
+			return true;
+		}
+		self.steer(ui, flight.to);
+		false
+	}
+
+	/// Zooms by `factor` about the view's center.
+	fn zoom_step(&mut self, ui: &mut Document, factor: f32) {
+		let from = self.heading();
+		self.fly(ui, Cam { k: (from.k * factor).clamp(MIN_ZOOM, MAX_ZOOM), ..from });
+	}
+
+	/// Zooms by `factor` about viewport point `at`.
+	fn zoom_at(&mut self, ui: &mut Document, at: Vec2, factor: f32) {
+		let Some(v) = self.viewport(ui) else {
+			return;
+		};
+		let local = self.local(ui, at);
+		let k = (self.cam.k * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+		self.steer(ui, plane::zoom_to(&v, &self.cam, k, local.x, local.y));
+	}
+
+	/// Moves the camera by `delta` viewport px.
+	fn pan(&mut self, ui: &mut Document, delta: Vec2) {
+		let Cam { x, y, k } = self.cam;
+		self.steer(ui, Cam { x: x + delta.x / k, y: y + delta.y / k, k });
+	}
+
+	/// A wheel or trackpad scroll pans, sideways with Shift; with ⌘ or Ctrl
+	/// it zooms about the pointer.
+	fn wheel(&mut self, ui: &mut Document, at: Vec2, delta: Vec2, precise: bool, mods: Modifiers) {
+		if mods.primary || mods.secondary {
+			let speed = if precise { 0.005 } else { 0.0025 };
+			self.zoom_at(ui, at, (-delta.y * speed).exp());
+		} else if mods.shift && delta.x == 0.0 {
+			self.pan(ui, Vec2::new(delta.y, 0.0));
+		} else {
+			self.pan(ui, delta);
+		}
+	}
+
+	/// Brings `card` into view, moving no more than it takes.
+	fn reveal(&mut self, ui: &mut Document, card: NodeId) {
+		let index = self.cards.iter().position(|&c| c == card);
+		let Some((b, v)) = index.and_then(|i| self.table_box(i)).zip(self.viewport(ui)) else {
+			return;
+		};
+		let Cam { x, y, k } = self.heading();
+		let x = reveal_axis(x, (v.w / 2.0 - REVEAL_MARGIN) / k, b.x, b.x + b.w);
+		let y = reveal_axis(y, (v.h / 2.0 - REVEAL_MARGIN) / k, b.y, b.y + b.h);
+		self.fly(ui, Cam { x, y, k });
+	}
+
+	/// Starts a drag of `card`, or of the background.
+	fn press(&mut self, ui: &mut Document, at: Vec2, card: Option<NodeId>) {
+		let index = card.and_then(|card| self.cards.iter().position(|&c| c == card));
+		self.flight = None;
+		self.drag = Some(Drag {
+			kind:  index.map_or(DragKind::Pan, DragKind::Table),
+			start: self.local(ui, at),
+			cam:   self.cam,
+			table: index
+				.and_then(|i| self.positions.get(i).copied())
+				.unwrap_or_default(),
+			moved: false,
+		});
+	}
+
+	/// Follows the pointer to viewport point `at`.
+	fn drag_to(&mut self, ui: &mut Document, at: Vec2) {
+		let Some(mut drag) = self.drag else { return };
+		let by = self.local(ui, at) - drag.start;
+		if !drag.moved && by.x.abs() + by.y.abs() < DRAG_THRESHOLD {
+			return;
+		}
+		drag.moved = true;
+		self.drag = Some(drag);
+		let (dx, dy) = (by.x / drag.cam.k, by.y / drag.cam.k);
+		match drag.kind {
+			DragKind::Pan => {
+				self.steer(ui, Cam { x: drag.cam.x - dx, y: drag.cam.y - dy, k: drag.cam.k });
+			},
+			DragKind::Table(index) => {
+				if let Some(position) = self.positions.get_mut(index) {
+					*position = (drag.table.0 + dx, drag.table.1 + dy);
+					self.custom = true;
+					self.write_table(ui, index);
+					self.write_edges(ui);
+				}
+			},
+		}
+	}
+
+	/// Writes the camera to the world, which starts at the canvas's center:
+	/// its size does not matter here, and the center holds as it resizes.
+	fn write_camera(&self, ui: &mut Document) {
+		if self.world == NodeId::default() {
+			return;
+		}
+		let t = plane::translation(&Viewport { ox: 0.0, oy: 0.0, w: 0.0, h: 0.0 }, &self.cam);
+		ui.style(self.world).set(Property::Transform, [
+			Transform::translate(t.x as f32, t.y as f32),
+			Transform::scale(self.cam.k),
+		]);
+	}
+
+	/// Writes table `index`'s position to its card.
+	fn write_table(&self, ui: &mut Document, index: usize) {
+		if let Some((&card, &(x, y))) = self.cards.get(index).zip(self.positions.get(index)) {
+			ui.style(card).var("--tx", x).var("--ty", y);
+		}
+	}
+
+	/// Writes the links' path.
+	fn write_edges(&self, ui: &mut Document) {
+		let path = ui.query_all_in(self.world, ".sq-dg-edge");
+		if let Some(&path) = path.unwrap_or_default().first() {
+			ui.set_attr(path, "d", build_edges(&self.diagram, &self.positions));
+		}
+	}
+
+	/// Writes every table's position and the links between them.
+	fn write_tables(&self, ui: &mut Document) {
+		for index in 0..self.cards.len() {
+			self.write_table(ui, index);
+		}
+		self.write_edges(ui);
+	}
 }
 
-/// Handles a toolbar action.
+/// The camera center on one axis nearest `center` whose view, `half` to each
+/// side, shows `lo..=hi`; its start when it is larger than the view.
+fn reveal_axis(center: f32, half: f32, lo: f32, hi: f32) -> f32 {
+	center.max(hi - half).min(lo + half)
+}
+
+/// Steps every diagram's camera; whether one still flies.
+pub(super) fn tick(app: &mut Tern) -> bool {
+	let now = app.ui.now;
+	let mut flying = false;
+	for id in app.stage.registered_ids::<SqliteView>() {
+		if let Some(sqlite) = app.stage.registered_mut::<SqliteView>(id) {
+			flying |= sqlite.diagram.step(&mut app.ui, now);
+		}
+	}
+	flying
+}
+
+/// Handles a toolbar button or key.
 fn handle_action(app: &mut Tern, id: u64, act: &DiagramAct) {
+	let Some(sqlite) = app.stage.registered_mut::<SqliteView>(id) else {
+		return;
+	};
+	let (view, ui) = (&mut sqlite.diagram, &mut app.ui);
 	match act {
-		DiagramAct::Fit => fit(app, id),
-		DiagramAct::ZoomIn => zoom_step(app, id, 1.25),
-		DiagramAct::ZoomOut => zoom_step(app, id, 0.8),
 		DiagramAct::Open(table) => super::open_diagram_table(app, id, table),
-		DiagramAct::Arrange => arrange(app, id),
-	}
-}
-
-/// Fits the whole graph in the viewport.
-fn fit(app: &mut Tern, id: u64) {
-	let Some(sqlite) = app.stage.registered::<SqliteView>(id) else {
-		return;
-	};
-	let canvas = sqlite.diagram.canvas;
-	if canvas == NodeId::default() || sqlite.diagram.positions.is_empty() {
-		return;
-	}
-	let rect = app.ui.rect(canvas).raw();
-	let z = app.ui.zoom_of(canvas);
-	let (vw, vh) = (z.local(rect.w), z.local(rect.h));
-	if vw <= 0.0 || vh <= 0.0 {
-		return;
-	}
-	let positions = sqlite.diagram.positions.clone();
-	let heights = sqlite.diagram.heights.clone();
-
-	let mut min_x = f32::MAX;
-	let mut min_y = f32::MAX;
-	let mut max_x = f32::MIN;
-	let mut max_y = f32::MIN;
-	for (i, &(x, y)) in positions.iter().enumerate() {
-		let h = heights.get(i).copied().unwrap_or(HEADER_HEIGHT);
-		min_x = min_x.min(x);
-		min_y = min_y.min(y);
-		max_x = max_x.max(x + TABLE_WIDTH);
-		max_y = max_y.max(y + h);
-	}
-	let content_w = (max_x - min_x).max(1.0);
-	let content_h = (max_y - min_y).max(1.0);
-
-	let margin = FIT_MARGIN.min(vw.min(vh) / 8.0);
-	let zoom = ((vw - margin * 2.0) / content_w)
-		.min((vh - margin * 2.0) / content_h)
-		.clamp(MIN_ZOOM, 1.25);
-	let pan_x = (vw - content_w * zoom) / 2.0 - min_x * zoom;
-	let pan_y = (vh - content_h * zoom) / 2.0 - min_y * zoom;
-
-	let Some(sqlite) = app.stage.registered_mut::<SqliteView>(id) else {
-		return;
-	};
-	let view = &mut sqlite.diagram;
-	view.zoom = zoom;
-	view.pan_x = pan_x;
-	view.pan_y = pan_y;
-	apply_camera(&mut app.ui, view);
-}
-
-/// Zooms by `factor` about the viewport centre.
-fn zoom_step(app: &mut Tern, id: u64, factor: f32) {
-	let Some(sqlite) = app.stage.registered::<SqliteView>(id) else {
-		return;
-	};
-	let canvas = sqlite.diagram.canvas;
-	if canvas == NodeId::default() {
-		return;
-	}
-	let rect = app.ui.rect(canvas).raw();
-	let z = app.ui.zoom_of(canvas);
-	zoom_at(app, id, z.local(rect.w / 2.0), z.local(rect.h / 2.0), factor);
-}
-
-/// Zooms by `factor` about the canvas-local point (`x`, `y`).
-fn zoom_at(app: &mut Tern, id: u64, x: f32, y: f32, factor: f32) {
-	let Some(sqlite) = app.stage.registered_mut::<SqliteView>(id) else {
-		return;
-	};
-	let view = &mut sqlite.diagram;
-	let old_zoom = view.zoom;
-	let new_zoom = (old_zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
-	if (new_zoom - old_zoom).abs() < f32::EPSILON {
-		return;
-	}
-	let world_x = (x - view.pan_x) / old_zoom;
-	let world_y = (y - view.pan_y) / old_zoom;
-	view.zoom = new_zoom;
-	view.pan_x = x - world_x * new_zoom;
-	view.pan_y = y - world_y * new_zoom;
-	apply_camera(&mut app.ui, view);
-}
-
-/// Returns every table to the grid layout and fits.
-fn arrange(app: &mut Tern, id: u64) {
-	let Some(sqlite) = app.stage.registered::<SqliteView>(id) else {
-		return;
-	};
-	let Some(diagram) = &sqlite.diagram.diagram else {
-		return;
-	};
-	let layout = diagram.layout();
-	let Some(sqlite) = app.stage.registered_mut::<SqliteView>(id) else {
-		return;
-	};
-	sqlite.diagram.positions = layout;
-	sqlite.diagram.custom = false;
-	repatch(app, id);
-	fit(app, id);
-}
-
-// --- Pointer and key handlers (wired directly, they carry coordinates) ---
-
-fn canvas_down(app: &mut Tern, id: u64, x: f32, y: f32) {
-	// Read camera and positions immutably, compute the local point.
-	let Some(sqlite) = app.stage.registered::<SqliteView>(id) else {
-		return;
-	};
-	let canvas = sqlite.diagram.canvas;
-	let Some(local) = canvas_local(&mut app.ui, canvas, x, y) else {
-		return;
-	};
-	let view = &sqlite.diagram;
-	let world = Vec2::new((local.x - view.pan_x) / view.zoom, (local.y - view.pan_y) / view.zoom);
-
-	// Hit-test against the table cards.
-	let mut hit = None;
-	for (i, &(tx, ty)) in view.positions.iter().enumerate() {
-		let h = view.heights.get(i).copied().unwrap_or(HEADER_HEIGHT);
-		if world.x >= tx && world.x <= tx + TABLE_WIDTH && world.y >= ty && world.y <= ty + h {
-			hit = Some(i);
-			break;
-		}
-	}
-	let (pan_x, pan_y, zoom) = (view.pan_x, view.pan_y, view.zoom);
-	let positions = view.positions.clone();
-
-	let Some(sqlite) = app.stage.registered_mut::<SqliteView>(id) else {
-		return;
-	};
-	let view = &mut sqlite.diagram;
-	let (kind, table_x, table_y) = match hit {
-		Some(index) => {
-			let (tx, ty) = positions.get(index).copied().unwrap_or((0.0, 0.0));
-			(DragKind::Table(index), tx, ty)
-		},
-		None => (DragKind::Pan, 0.0, 0.0),
-	};
-	view.drag = Some(Drag {
-		kind,
-		start_x: local.x,
-		start_y: local.y,
-		pan_x,
-		pan_y,
-		zoom,
-		table_x,
-		table_y,
-		moved: false,
-	});
-}
-
-fn canvas_move(app: &mut Tern, id: u64, x: f32, y: f32) {
-	// Read canvas and drag immutably, compute the local point.
-	let Some(sqlite) = app.stage.registered::<SqliteView>(id) else {
-		return;
-	};
-	let canvas = sqlite.diagram.canvas;
-	let Some(local) = canvas_local(&mut app.ui, canvas, x, y) else {
-		return;
-	};
-	let Some(drag) = sqlite.diagram.drag else {
-		return;
-	};
-
-	let dx = local.x - drag.start_x;
-	let dy = local.y - drag.start_y;
-	if !drag.moved && dx.abs() + dy.abs() < DRAG_THRESHOLD {
-		return;
-	}
-
-	match drag.kind {
-		DragKind::Pan => {
-			let (pan_x, pan_y) = (drag.pan_x + dx, drag.pan_y + dy);
-			let Some(sqlite) = app.stage.registered_mut::<SqliteView>(id) else {
-				return;
-			};
-			let view = &mut sqlite.diagram;
-			view.pan_x = pan_x;
-			view.pan_y = pan_y;
-			if let Some(d) = view.drag.as_mut() {
-				d.moved = true;
+		DiagramAct::ZoomIn => view.zoom_step(ui, ZOOM_STEP),
+		DiagramAct::ZoomOut => view.zoom_step(ui, 1.0 / ZOOM_STEP),
+		DiagramAct::Pan(delta) => view.pan(ui, *delta),
+		DiagramAct::Fit | DiagramAct::Arrange => {
+			if matches!(act, DiagramAct::Arrange) {
+				view.positions = view.diagram.layout();
+				view.custom = false;
+				view.write_tables(ui);
 			}
-			apply_camera(&mut app.ui, view);
-		},
-		DragKind::Table(index) => {
-			let nx = drag.table_x + dx / drag.zoom;
-			let ny = drag.table_y + dy / drag.zoom;
-			let Some(sqlite) = app.stage.registered_mut::<SqliteView>(id) else {
-				return;
-			};
-			let view = &mut sqlite.diagram;
-			if let Some(pos) = view.positions.get_mut(index) {
-				*pos = (nx, ny);
+			if let Some(to) = view.framing(ui) {
+				view.fly(ui, to);
 			}
-			view.custom = true;
-			if let Some(d) = view.drag.as_mut() {
-				d.moved = true;
-			}
-			repatch(app, id);
 		},
 	}
 }
 
-fn canvas_up(app: &mut Tern, id: u64) {
+/// Ends the drag; a press on a table that never became one opens the table.
+fn release(app: &mut Tern, id: u64) {
 	let Some(sqlite) = app.stage.registered_mut::<SqliteView>(id) else {
 		return;
 	};
 	let view = &mut sqlite.diagram;
-	let Some(drag) = view.drag.take() else { return };
-
-	// A press on a table that never became a drag opens the table.
-	if let DragKind::Table(index) = drag.kind
-		&& !drag.moved
-		&& let Some(object_id) = view.object_ids.get(index).cloned()
+	if let Some(Drag { kind: DragKind::Table(index), moved: false, .. }) = view.drag.take()
+		&& let Some(table) = view.diagram.tables.get(index)
 	{
-		super::open_diagram_table(app, id, &object_id);
+		let table = table.id.clone();
+		super::open_diagram_table(app, id, &table);
 	}
 }
 
-fn canvas_cancel(app: &mut Tern, id: u64) {
-	let Some(sqlite) = app.stage.registered_mut::<SqliteView>(id) else {
-		return;
-	};
-	sqlite.diagram.drag = None;
-}
-
-fn canvas_wheel(app: &mut Tern, id: u64, x: f32, y: f32, delta: Vec2) {
-	let d = if delta.y == 0.0 { delta.x } else { delta.y };
-	let factor = (f64::from(d) * -0.002).exp().clamp(0.5, 2.0) as f32;
-	zoom_at_pointer(app, id, x, y, factor);
-}
-
-fn zoom_at_pointer(app: &mut Tern, id: u64, x: f32, y: f32, factor: f32) {
-	let Some(sqlite) = app.stage.registered::<SqliteView>(id) else {
-		return;
-	};
-	let canvas = sqlite.diagram.canvas;
-	let Some(local) = canvas_local(&mut app.ui, canvas, x, y) else {
-		return;
-	};
-	zoom_at(app, id, local.x, local.y, factor);
-}
-
-fn canvas_key(app: &mut Tern, id: u64, code: u8) {
-	match code {
-		0 => zoom_step(app, id, 1.25),
-		1 => zoom_step(app, id, 0.8),
-		2 => fit(app, id),
-		3 => pan_by(app, id, PAN_STEP, 0.0),
-		4 => pan_by(app, id, -PAN_STEP, 0.0),
-		5 => pan_by(app, id, 0.0, PAN_STEP),
-		6 => pan_by(app, id, 0.0, -PAN_STEP),
-		_ => {},
-	}
-}
-
-fn pan_by(app: &mut Tern, id: u64, dx: f32, dy: f32) {
-	let Some(sqlite) = app.stage.registered_mut::<SqliteView>(id) else {
-		return;
-	};
-	let view = &mut sqlite.diagram;
-	view.pan_x += dx;
-	view.pan_y += dy;
-	apply_camera(&mut app.ui, view);
-}
+#[cfg(all(test, desktop))]
+mod tests;

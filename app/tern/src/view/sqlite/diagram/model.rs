@@ -51,6 +51,7 @@ const COMPONENT_GAP: f32 = 80.0;
 const MARGIN: f32 = 24.0;
 
 /// The diagram: every table as a box, every declared foreign key as a link.
+#[derive(Default)]
 pub(super) struct Diagram {
 	/// The table boxes, in schema order then name order.
 	pub tables: Vec<Table>,
@@ -64,6 +65,13 @@ pub(super) struct Table {
 	pub id:      ObjectId,
 	/// The column rows, in declaration order.
 	pub columns: Vec<Column>,
+}
+
+impl Table {
+	/// The box's height (px).
+	pub(super) fn height(&self) -> f32 {
+		HEADER_HEIGHT + self.columns.len() as f32 * ROW_HEIGHT
+	}
 }
 
 /// One column row in a table box.
@@ -159,11 +167,7 @@ impl Diagram {
 			return Vec::new();
 		}
 
-		let heights: Vec<f32> = self
-			.tables
-			.iter()
-			.map(|t| HEADER_HEIGHT + t.columns.len() as f32 * ROW_HEIGHT)
-			.collect();
+		let heights: Vec<f32> = self.tables.iter().map(Table::height).collect();
 
 		// Undirected adjacency for component detection (self-edges ignored).
 		let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -228,6 +232,43 @@ impl Diagram {
 			component_x += component_width + COMPONENT_GAP;
 		}
 
+		positions
+	}
+
+	/// Positions every table box around those `placed` by hand, which stay
+	/// put: the others take their place in [`Self::layout`], or go below
+	/// everything when a table is in the way.
+	pub(super) fn layout_around(&self, placed: &HashMap<&ObjectId, (f32, f32)>) -> Vec<(f32, f32)> {
+		let mut positions = self.layout();
+		let mut settled = Vec::with_capacity(positions.len());
+		let mut fresh = Vec::new();
+		for (i, table) in self.tables.iter().enumerate() {
+			if let Some(&at) = placed.get(&table.id) {
+				positions[i] = at;
+				settled.push(i);
+			} else {
+				fresh.push(i);
+			}
+		}
+		for i in fresh {
+			let (x, y) = positions[i];
+			let bottom = y + self.tables[i].height();
+			let taken = settled.iter().any(|&j| {
+				let (ox, oy) = positions[j];
+				x < ox + TABLE_WIDTH
+					&& ox < x + TABLE_WIDTH
+					&& y < oy + self.tables[j].height()
+					&& oy < bottom
+			});
+			if taken {
+				let below = settled
+					.iter()
+					.map(|&j| positions[j].1 + self.tables[j].height())
+					.fold(f32::NEG_INFINITY, f32::max);
+				positions[i].1 = below + ROW_GAP;
+			}
+			settled.push(i);
+		}
 		positions
 	}
 }
@@ -577,6 +618,30 @@ mod tests {
 				let overlap =
 					ax < bx + TABLE_WIDTH && bx < ax + TABLE_WIDTH && ay < by + b_h && by < ay + a_h;
 				assert!(!overlap, "tables {i} and {j} overlap");
+			}
+		}
+	}
+
+	#[test]
+	fn layout_around_keeps_placed_tables_and_clears_the_rest() {
+		let columns = &[("id", "INTEGER"), ("name", "TEXT")];
+		let before = Diagram::from_schema(&schema_with(&[("main", vec![table("b", columns)])]));
+		let after = Diagram::from_schema(&schema_with(&[("main", vec![
+			table("a", columns),
+			table("b", columns),
+			table("c", columns),
+		])]));
+		// "b" was dragged onto the spot the new "a" gets.
+		let spot = after.layout()[0];
+		let placed = [(&before.tables[0].id, spot)].into_iter().collect();
+		let positions = after.layout_around(&placed);
+		assert_eq!(positions[1], spot, "the placed table stays");
+		for i in 0..3 {
+			for j in 0..i {
+				let ((ax, ay), (bx, by)) = (positions[i], positions[j]);
+				let apart =
+					(ax - bx).abs() >= TABLE_WIDTH || (ay - by).abs() >= after.tables[i].height();
+				assert!(apart, "tables {i} and {j} overlap: {positions:?}");
 			}
 		}
 	}

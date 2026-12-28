@@ -15,11 +15,11 @@
 //!
 //! ```text
 //! .tn-pane.sqlite
-//!   .tn-head  [db] dir/name ● read-only  [Structure|Diagram|Browse|Execute|Pragmas]  ⟲ ↶ Write ⌘S │ ✎ ▦ ⧉ ≡ [▦|<>] ⋯
+//!   .tn-head  [db] dir/name ● read-only  [Structure|Browse|Execute|Pragmas|Diagram]  ⟲ ↶ Write ⌘S │ ✎ ▦ ⧉ ≡ [▦|<>] ⋯
 //!   .tn-body
 //!     .tn-sql
 //!       .sq-main
-//!         .sq-areas      one area shown (structure, diagram, browse, execute, pragmas)
+//!         .sq-areas      one area shown (structure, browse, execute, pragmas, diagram)
 //!         .sq-sheet      Edit Cell | Plot | Schema, resizable (its width persists)
 //!       .sq-drawer       the SQL Log
 //!       .sq-state        opening, closed and error cards over the rest
@@ -2619,6 +2619,11 @@ pub fn show_area(app: &mut Tern, id: u64, area: Area) {
 		},
 		Area::Diagram | Area::Pragmas => focus_first(&mut app.ui, areas),
 	}
+}
+
+/// Steps every SQLite block's motion; whether anything still moves.
+pub fn tick(app: &mut Tern) -> bool {
+	diagram::tick(app)
 }
 
 fn open_diagram_table(app: &mut Tern, id: u64, table: &ObjectId) {

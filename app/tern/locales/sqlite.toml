@@ -18507,6 +18507,10 @@ fr = "Aucune table à afficher"
 en = "Fit diagram"
 fr = "Afficher tout le diagramme"
 
+[sqlite.diagram.show]
+en = "Show database diagram"
+fr = "Afficher le diagramme de la base"
+
 [sqlite.diagram.title]
 en = "Diagram"
 fr = "Diagramme"

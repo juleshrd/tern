@@ -1848,6 +1848,7 @@ impl Doc for Tern {
 		super::widgets::tick(self);
 		let stage = stage::tick(self);
 		let plane = super::workplane::tick(self);
+		let sqlite = super::sqlite::tick(self);
 		let pip = super::pip::tick(self);
 		let peek = peek::tick(self);
 		let park = super::park::tick(self);
@@ -1858,6 +1859,7 @@ impl Doc for Tern {
 		let quick = false;
 		stage
 			|| plane
+			|| sqlite
 			|| pip
 			|| peek
 			|| park

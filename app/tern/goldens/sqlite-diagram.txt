@@ -1,0 +1,7 @@
+# SQLite block, Diagram area: the sample fixture's tables as cards, their
+# foreign keys drawn as links, all fitted in view.
+ready
+sqlite fixture sample
+zoom
+sqlite area diagram
+shot sqlite-diagram

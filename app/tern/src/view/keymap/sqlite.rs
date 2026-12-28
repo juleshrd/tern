@@ -10,7 +10,7 @@
 //! |---|---|
 //! | ⌘S | write changes |
 //! | ⌘Z (outside text fields) | undo the last change |
-//! | ⌥⌘1 … ⌥⌘4 | Structure, Browse, Execute, Pragmas |
+//! | ⌥⌘1 … ⌥⌘5 | Structure, Browse, Execute, Pragmas, Diagram |
 //! | ⌘E / ⌥⌘D / ⌘I | Edit Cell / Plot / Schema sheet |
 //! | ⌘L | SQL Log drawer |
 
@@ -64,6 +64,12 @@ pub enum Chord {
 		id = "area.pragmas",
 		label = "files_carly.keymap_sqlite.edit_pragmas",
 		keys = ["alt+cmd+4"],
+	)]
+	#[key(
+		of = Area::Diagram,
+		id = "area.diagram",
+		label = "sqlite.diagram.show",
+		keys = ["alt+cmd+5"],
 	)]
 	Area(Area),
 	/// Show or hide a sheet.

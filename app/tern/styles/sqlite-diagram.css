@@ -28,7 +28,8 @@
 		flex: 1;
 		min-height: 0;
 		position: relative;
-		overflow: hidden;
+		/* clip, not hidden: nothing but the camera moves the world */
+		overflow: clip;
 		touch-action: none;
 		outline: none;
 		cursor: grab;
@@ -42,11 +43,11 @@
 		}
 	}
 
-	/* the transformed world: tables and edges live here */
+	/* the transformed world, from the viewport's center: tables and edges */
 	.sq-dg-world {
 		position: absolute;
-		left: 0;
-		top: 0;
+		left: 50%;
+		top: 50%;
 		width: 100%;
 		height: 100%;
 		transform-origin: 0 0;
@@ -90,7 +91,7 @@
 				inset 0 0 0 1px var(--l3),
 				var(--card-shadow);
 		}
-		&:focus-visible {
+		&:has(:focus-visible) {
 			box-shadow:
 				inset 0 0 0 1px var(--accent),
 				0 0 0 4px var(--accent-border),

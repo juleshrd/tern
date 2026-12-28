@@ -1,7 +1,7 @@
 # SQLite Blocks
 
-`sqlite` opens databases and drives their Structure, Browse, Execute and
-Pragmas areas, the cell and plot sheets, and database dialogs and tools. Use
+`sqlite` opens databases and drives their Structure, Browse, Execute,
+Pragmas and Diagram areas, the cell and plot sheets, and database dialogs and tools. Use
 it to reproduce a database workflow, inspect query results or capture a
 SQLite block without clicking through the window.
 
@@ -13,7 +13,7 @@ SQLite block without clicking through the window.
 | `sqlite open <path> [ro]` | Opens a database or project file. |
 | `sqlite new <path>` | Creates a database beside the focused pane, replacing an existing file at that path. |
 | `sqlite memory` | Opens an in-memory database. |
-| `sqlite area structure\|browse\|execute\|pragmas` | Shows the named area. |
+| `sqlite area structure\|browse\|execute\|pragmas\|diagram` | Shows the named area. |
 | `sqlite sheet cell\|plot\|schema\|off` | Shows a side sheet, or closes it. |
 | `sqlite log on\|off` | Shows or hides the SQL Log. |
 | `sqlite write` | Writes pending database changes. |

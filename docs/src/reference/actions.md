@@ -535,6 +535,7 @@ Run in the focused SQLite block, and listed in the palette while one has focus. 
 | sqlite.area.browse | Browse data |
 | sqlite.area.execute | Execute SQL |
 | sqlite.area.pragmas | Edit pragmas |
+| sqlite.area.diagram | Show database diagram |
 | sqlite.sheet.cell | Edit cell sheet |
 | sqlite.sheet.plot | Plot sheet |
 | sqlite.sheet.schema | Schema sheet |
