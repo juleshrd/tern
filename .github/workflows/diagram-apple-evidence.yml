@@ -1,111 +1,45 @@
-{
-  "name": "Diagram Apple evidence",
-  "on": {
-    "push": {
-      "branches": [
-        "jules/sqlite-schema-apple"
-      ]
-    }
-  },
-  "permissions": {
-    "contents": "read",
-    "actions": "read"
-  },
-  "jobs": {
-    "after": {
-      "name": "apple capture after",
-      "runs-on": "xcode-27",
-      "timeout-minutes": 45,
-      "steps": [
-        {
-          "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
-          "with": {
-            "persist-credentials": false
-          }
-        },
-        {
-          "name": "Pick Xcode 27",
-          "run": "xcode=$(ls -d /Applications/Xcode_27*.app | grep -E '/Xcode_27(\\.[0-9]+)*\\.app$' | sort -V | tail -1)\ntest -n \"$xcode\"\necho \"DEVELOPER_DIR=$xcode/Contents/Developer\" >> \"$GITHUB_ENV\"\n"
-        },
-        {
-          "env": {
-            "GH_TOKEN": "${{ github.token }}"
-          },
-          "run": "gh run download 52161768432 -R \"$GITHUB_REPOSITORY\" -n app-after -D \"$RUNNER_TEMP/app\"\ntar -xzf \"$RUNNER_TEMP/app/Tern.app.tgz\" -C \"$RUNNER_TEMP/app\"\n"
-        },
-        {
-          "name": "iPhone",
-          "timeout-minutes": 15,
-          "run": "bash .github/diagram-evidence/apple.sh iPhone after \"$RUNNER_TEMP/app/Tern.app\""
-        },
-        {
-          "name": "iPad",
-          "if": "always()",
-          "timeout-minutes": 15,
-          "run": "bash .github/diagram-evidence/apple.sh iPad after \"$RUNNER_TEMP/app/Tern.app\""
-        },
-        {
-          "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
-          "if": "always()",
-          "with": {
-            "name": "diagram-apple-after",
-            "path": "${{ runner.temp }}/diagram-evidence/*.png"
-          }
-        }
-      ]
-    },
-    "before": {
-      "name": "apple build and capture before",
-      "runs-on": "xcode-27",
-      "timeout-minutes": 200,
-      "env": {
-        "CARGO_INCREMENTAL": "0",
-        "CARGO_PROFILE_DEV_DEBUG": "0",
-        "CARGO_BUILD_JOBS": "1"
-      },
-      "steps": [
-        {
-          "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
-          "with": {
-            "persist-credentials": false
-          }
-        },
-        {
-          "name": "Pick Xcode 27",
-          "run": "xcode=$(ls -d /Applications/Xcode_27*.app | grep -E '/Xcode_27(\\.[0-9]+)*\\.app$' | sort -V | tail -1)\ntest -n \"$xcode\"\necho \"DEVELOPER_DIR=$xcode/Contents/Developer\" >> \"$GITHUB_ENV\"\n"
-        },
-        {
-          "name": "Build",
-          "timeout-minutes": 150,
-          "run": "mkdir -p \"$RUNNER_TEMP/ev\" \"$RUNNER_TEMP/app\"\ncp -R .github/diagram-evidence \"$RUNNER_TEMP/ev/\"\ngit fetch --depth=1 origin b95936d4132c6ff8bd33cd3e0d81c36a9e714685\ngit checkout --detach b95936d4132c6ff8bd33cd3e0d81c36a9e714685\nrustup toolchain install --profile minimal\ntools/ios/build.sh sim -- --locked\ntar -czf Tern.app.tgz -C target/ios/sim Tern.app\ntar -xzf Tern.app.tgz -C \"$RUNNER_TEMP/app\"\nmkdir -p .github/diagram-evidence\ncp \"$RUNNER_TEMP\"/ev/diagram-evidence/* .github/diagram-evidence/\n"
-        },
-        {
-          "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
-          "with": {
-            "name": "app-before",
-            "path": "Tern.app.tgz"
-          }
-        },
-        {
-          "name": "iPhone",
-          "timeout-minutes": 15,
-          "run": "bash .github/diagram-evidence/apple.sh iPhone before \"$RUNNER_TEMP/app/Tern.app\""
-        },
-        {
-          "name": "iPad",
-          "if": "always()",
-          "timeout-minutes": 15,
-          "run": "bash .github/diagram-evidence/apple.sh iPad before \"$RUNNER_TEMP/app/Tern.app\""
-        },
-        {
-          "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
-          "if": "always()",
-          "with": {
-            "name": "diagram-apple-before",
-            "path": "${{ runner.temp }}/diagram-evidence/*.png"
-          }
-        }
-      ]
-    }
-  }
-}
+name: Diagram Apple evidence
+on:
+  push:
+    branches: [jules/sqlite-schema-apple]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  capture:
+    name: apple capture ${{ matrix.variant }}
+    runs-on: xcode-27
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { variant: after, run: "52161768432" }
+          - { variant: before, run: "52176249056" }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Pick Xcode 27
+        run: |
+          xcode=$(ls -d /Applications/Xcode_27*.app | grep -E '/Xcode_27(\.[0-9]+)*\.app$' | sort -V | tail -1)
+          test -n "$xcode"
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+      - name: Fetch the built app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download ${{ matrix.run }} -R "$GITHUB_REPOSITORY" -n app-${{ matrix.variant }} -D "$RUNNER_TEMP/app"
+          tar -xzf "$RUNNER_TEMP/app/Tern.app.tgz" -C "$RUNNER_TEMP/app"
+      - name: iPhone
+        timeout-minutes: 12
+        run: bash .github/diagram-evidence/apple.sh iPhone ${{ matrix.variant }} "$RUNNER_TEMP/app/Tern.app"
+      - name: iPad
+        if: always()
+        timeout-minutes: 12
+        run: bash .github/diagram-evidence/apple.sh iPad ${{ matrix.variant }} "$RUNNER_TEMP/app/Tern.app"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: diagram-apple-${{ matrix.variant }}
+          path: ${{ runner.temp }}/diagram-evidence/*
