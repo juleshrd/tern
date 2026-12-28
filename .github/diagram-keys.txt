@@ -1,0 +1,16 @@
+ready
+sqlite fixture sample
+zoom
+sqlite area diagram
+click .sq-dg-canvas
+key 0
+key +
+key +
+key +
+key +
+key Tab
+key Tab
+key Tab
+shot sqlite-diagram-focus
+key 0
+shot sqlite-diagram-refit
