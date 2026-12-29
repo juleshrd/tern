@@ -1,0 +1,10 @@
+# SQLite Diagram on the sample fixture, fitted and after zooming in.
+ready
+sqlite fixture sample
+zoom
+sqlite area diagram
+wait 250
+shot sqlite-diagram
+click .sq-dg-bar button:nth-of-type(3)
+wait 250
+shot sqlite-diagram-zoom

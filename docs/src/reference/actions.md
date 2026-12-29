@@ -524,7 +524,7 @@ Where focus is in a git block or the Files pane's Changes or Refs tab; the diff 
 
 ### SQLite blocks: `sqlite.*`
 
-Run in the focused SQLite block, and listed in the palette while one has focus. Area actions (`sqlite.structure.*`, `sqlite.browse.*`, `sqlite.execute.*`, `sqlite.pragmas.*`) list while that area shows. Defaults for the block-wide actions: ⌘S `write`, ⌘Z `undo`, ⌥⌘1–⌥⌘4 the four areas, ⌘E / ⌥⌘D / ⌘I the cell, plot and schema sheets, ⌘L `log`.
+Run in the focused SQLite block, and listed in the palette while one has focus. Area actions (`sqlite.structure.*`, `sqlite.browse.*`, `sqlite.execute.*`, `sqlite.pragmas.*`) list while that area shows. Defaults for the block-wide actions: ⌘S `write`, ⌘Z `undo`, ⌥⌘1–⌥⌘5 the five areas, ⌘E / ⌥⌘D / ⌘I the cell, plot and schema sheets, ⌘L `log`.
 
 | Action | Label |
 | --- | --- |
@@ -532,6 +532,7 @@ Run in the focused SQLite block, and listed in the palette while one has focus. 
 | sqlite.revert | Revert changes… |
 | sqlite.undo | Undo last change |
 | sqlite.area.structure | Show database structure |
+| sqlite.area.diagram | Show schema diagram |
 | sqlite.area.browse | Browse data |
 | sqlite.area.execute | Execute SQL |
 | sqlite.area.pragmas | Edit pragmas |

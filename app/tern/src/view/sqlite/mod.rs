@@ -4717,6 +4717,7 @@ pub fn tick(app: &mut Tern, window: bool) -> bool {
 	for id in ids {
 		frames |= cell::tick(app, id, window);
 		frames |= plot::tick(app, id);
+		frames |= diagram::tick(app, id);
 	}
 	frames
 }
@@ -5089,6 +5090,8 @@ mod access_tests {
 
 #[cfg(all(test, desktop))]
 mod host_tests {
+	mod diagram;
+
 	use std::{path::Path, time::Duration};
 
 	use super::{Area, Phase, Sheet, Start, Target};
